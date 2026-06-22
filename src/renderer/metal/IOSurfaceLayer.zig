@@ -3,13 +3,13 @@
 const IOSurfaceLayer = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const objc = @import("objc");
 const macos = @import("macos");
 
 const IOSurface = macos.iosurface.IOSurface;
 
-const log = std.log.scoped(.IOSurfaceLayer);
 
 /// We subclass CALayer with a custom display handler, we only need
 /// to make the subclass once, and then we can use it as a singleton.
@@ -32,6 +32,7 @@ pub fn init() !IOSurfaceLayer {
     // The layer gravity is set to top-left so that the contents aren't
     // stretched during resize operations before a new frame has been drawn.
     layer.setProperty("contentsGravity", macos.animation.kCAGravityTopLeft);
+    layer.setProperty("opaque", true);
 
     layer.setInstanceVariable("display_cb", .{ .value = null });
     layer.setInstanceVariable("display_ctx", .{ .value = null });
@@ -107,12 +108,28 @@ fn setSurfaceCallback(
     const scale = layer.getProperty(f64, "contentsScale");
     const width: usize = @intFromFloat(bounds.size.width * scale);
     const height: usize = @intFromFloat(bounds.size.height * scale);
-    if (width != surface.getWidth() or height != surface.getHeight()) {
-        log.debug(
-            "setSurfaceCallback(): surface is wrong size for layer, discarding. surface = {d}x{d}, layer = {d}x{d}",
-            .{ surface.getWidth(), surface.getHeight(), width, height },
-        );
-        return;
+    const sw = surface.getWidth();
+    const sh = surface.getHeight();
+    const dw: usize = if (width > sw) width - sw else sw - width;
+    const dh: usize = if (height > sh) height - sh else sh - height;
+    // iOS UIKit rounding can produce ±1px discrepancy; macOS must match exactly
+    const max_drift: usize = if (comptime builtin.os.tag == .ios) 1 else 0;
+    if (dw > max_drift or dh > max_drift) {
+        if (comptime builtin.os.tag == .ios) {
+            // Recalculate contentsScale so CA maps surface pixels to layer points
+            const pw = bounds.size.width;
+            const ph = bounds.size.height;
+            if (pw > 0 and ph > 0) {
+                const cs_x: f64 = @as(f64, @floatFromInt(sw)) / pw;
+                const cs_y: f64 = @as(f64, @floatFromInt(sh)) / ph;
+                const cs: f64 = @max(cs_x, cs_y);
+                if (@abs(cs - scale) > 0.01) {
+                    layer.setProperty("contentsScale", cs);
+                }
+            }
+        } else {
+            return;
+        }
     }
 
     layer.setProperty("contents", surface);
@@ -138,11 +155,15 @@ pub fn setDisplayCallback(
 fn getSubclass() error{ObjCFailed}!objc.Class {
     if (Subclass) |c| return c;
 
-    const CALayer =
+    const parent_cls = if (comptime builtin.os.tag == .ios)
+        // CAIOSurfaceLayer provides native zero-copy IOSurface compositing
+        objc.getClass("CAIOSurfaceLayer") orelse
+            objc.getClass("CALayer") orelse return error.ObjCFailed
+    else
         objc.getClass("CALayer") orelse return error.ObjCFailed;
 
     var subclass =
-        objc.allocateClassPair(CALayer, "IOSurfaceLayer") orelse return error.ObjCFailed;
+        objc.allocateClassPair(parent_cls, "IOSurfaceLayer") orelse return error.ObjCFailed;
     errdefer objc.disposeClassPair(subclass);
 
     if (!subclass.addIvar("display_cb")) return error.ObjCFailed;

@@ -15,8 +15,9 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
+const termio = @import("../termio.zig");
 const CoreApp = @import("../App.zig");
-const CoreInspector = @import("../inspector/main.zig").Inspector;
+const CoreInspector = if (@import("../build_config.zig").inspector) @import("../inspector/main.zig").Inspector else struct {};
 const CoreSurface = @import("../Surface.zig");
 const configpkg = @import("../config.zig");
 const Config = configpkg.Config;
@@ -409,6 +410,8 @@ pub const Surface = struct {
     app: *App,
     platform: Platform,
     userdata: ?*anyopaque = null,
+    termio_backend: TermioBackend = .exec,
+    host_io: HostIO = .{},
     core_surface: CoreSurface,
     content_scale: apprt.ContentScale,
     size: apprt.SurfaceSize,
@@ -419,6 +422,17 @@ pub const Surface = struct {
     /// that getTitle works without the implementer needing to save it.
     title: ?[:0]const u8 = null,
 
+    pub const TermioBackend = enum(c_int) {
+        exec = 0,
+        host_managed = 1,
+    };
+
+    pub const HostIO = struct {
+        userdata: ?*anyopaque = null,
+        receive_buffer: ?termio.HostManaged.Config.Write = null,
+        receive_resize: ?termio.HostManaged.Config.Resize = null,
+    };
+
     /// Surface initialization options.
     pub const Options = extern struct {
         /// The platform that this surface is being initialized for and
@@ -428,6 +442,20 @@ pub const Surface = struct {
 
         /// Userdata passed to some of the callbacks.
         userdata: ?*anyopaque = null,
+
+        /// The backend used to satisfy terminal IO for this surface.
+        backend: TermioBackend = .exec,
+
+        /// Userdata passed to host-managed IO callbacks.
+        receive_userdata: ?*anyopaque = null,
+
+        /// Called when Ghostty emits bytes that should be sent to the host
+        /// transport.
+        receive_buffer: ?termio.HostManaged.Config.Write = null,
+
+        /// Called when the terminal size changes and the host transport
+        /// should be updated.
+        receive_resize: ?termio.HostManaged.Config.Resize = null,
 
         /// The scale factor of the screen.
         scale_factor: f64 = 1,
@@ -467,6 +495,12 @@ pub const Surface = struct {
             .app = app,
             .platform = try .init(opts.platform_tag, opts.platform),
             .userdata = opts.userdata,
+            .termio_backend = opts.backend,
+            .host_io = .{
+                .userdata = opts.receive_userdata orelse opts.userdata,
+                .receive_buffer = opts.receive_buffer,
+                .receive_resize = opts.receive_resize,
+            },
             .core_surface = undefined,
             .content_scale = .{
                 .x = @floatCast(opts.scale_factor),
@@ -610,6 +644,7 @@ pub const Surface = struct {
     /// inspector at any given time, so this will return the previous inspector
     /// if it was already initialized.
     pub fn initInspector(self: *Surface) !*Inspector {
+        if (comptime !@import("../build_config.zig").inspector) return error.InspectorUnavailable;
         if (self.inspector) |v| return v;
 
         const alloc = self.app.core_app.alloc;
@@ -621,6 +656,7 @@ pub const Surface = struct {
     }
 
     pub fn freeInspector(self: *Surface) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         if (self.inspector) |v| {
             v.deinit();
             self.app.core_app.alloc.destroy(v);
@@ -630,6 +666,19 @@ pub const Surface = struct {
 
     pub fn core(self: *Surface) *CoreSurface {
         return &self.core_surface;
+    }
+
+    pub fn termioBackend(self: *const Surface) TermioBackend {
+        return self.termio_backend;
+    }
+
+    pub fn hostManagedConfig(self: *const Surface) !termio.HostManaged.Config {
+        const write = self.host_io.receive_buffer orelse return error.HostManagedWriteRequired;
+        return .{
+            .userdata = self.host_io.userdata,
+            .write = write,
+            .resize = self.host_io.receive_resize,
+        };
     }
 
     pub fn rtApp(self: *const Surface) *App {
@@ -989,7 +1038,7 @@ pub const Surface = struct {
 
 /// Inspector is the state required for the terminal inspector. A terminal
 /// inspector is 1:1 with a Surface.
-pub const Inspector = struct {
+pub const Inspector = if (@import("../build_config.zig").inspector) struct {
     const cimgui = @import("dcimgui");
 
     surface: *Surface,
@@ -1236,6 +1285,10 @@ pub const Inspector = struct {
         } else (1.0 / 60.0);
         self.instant = now;
     }
+} else struct {
+    surface: *Surface = undefined,
+    pub fn init(_: *Surface) !@This() { return .{}; }
+    pub fn deinit(_: *@This()) void {}
 };
 
 // C API
@@ -1596,6 +1649,28 @@ pub const CAPI = struct {
     /// Returns true if the surface process has exited.
     export fn ghostty_surface_process_exited(surface: *Surface) bool {
         return surface.core_surface.child_exited;
+    }
+
+    export fn ghostty_surface_write_buffer(
+        surface: *Surface,
+        ptr: [*]const u8,
+        len: usize,
+    ) void {
+        if (len == 0) return;
+        surface.core_surface.io.processOutput(ptr[0..len]);
+    }
+
+    export fn ghostty_surface_process_exit(
+        surface: *Surface,
+        exit_code: u32,
+        runtime_ms: u64,
+    ) void {
+        _ = surface.core_surface.io.surface_mailbox.push(.{
+            .child_exited = .{
+                .exit_code = exit_code,
+                .runtime_ms = runtime_ms,
+            },
+        }, .{ .forever = {} });
     }
 
     /// Returns true if the surface has a selection.
@@ -2010,10 +2085,12 @@ pub const CAPI = struct {
     }
 
     export fn ghostty_inspector_set_size(ptr: *Inspector, w: u32, h: u32) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.updateSize(w, h);
     }
 
     export fn ghostty_inspector_set_content_scale(ptr: *Inspector, x: f64, y: f64) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.updateContentScale(x, y);
     }
 
@@ -2023,6 +2100,7 @@ pub const CAPI = struct {
         button: input.MouseButton,
         mods: c_int,
     ) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.mouseButtonCallback(
             action,
             button,
@@ -2034,6 +2112,7 @@ pub const CAPI = struct {
     }
 
     export fn ghostty_inspector_mouse_pos(ptr: *Inspector, x: f64, y: f64) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.cursorPosCallback(x, y);
     }
 
@@ -2043,6 +2122,7 @@ pub const CAPI = struct {
         y: f64,
         scroll_mods: c_int,
     ) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.scrollCallback(
             x,
             y,
@@ -2056,6 +2136,7 @@ pub const CAPI = struct {
         key: input.Key,
         c_mods: c_int,
     ) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.keyCallback(
             action,
             key,
@@ -2073,10 +2154,12 @@ pub const CAPI = struct {
         ptr: *Inspector,
         str: [*:0]const u8,
     ) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.textCallback(std.mem.sliceTo(str, 0));
     }
 
     export fn ghostty_inspector_set_focus(ptr: *Inspector, focused: bool) void {
+        if (comptime !@import("../build_config.zig").inspector) return;
         ptr.focusCallback(focused);
     }
 
@@ -2090,25 +2173,10 @@ pub const CAPI = struct {
         app: *App,
         window: *anyopaque,
     ) void {
-        // This is only supported on macOS
-        if (comptime builtin.target.os.tag != .macos) return;
-
-        const config = &app.config;
-
-        // Do nothing if we don't have background transparency enabled
-        if (config.@"background-opacity" >= 1.0) return;
-
-        const nswindow = objc.Object.fromId(window);
-        _ = CGSSetWindowBackgroundBlurRadius(
-            CGSDefaultConnectionForThread(),
-            nswindow.msgSend(usize, objc.sel("windowNumber"), .{}),
-            @intCast(config.@"background-blur".cval()),
-        );
+        _ = app;
+        _ = window;
+        return;
     }
-
-    /// See ghostty_set_window_background_blur
-    extern "c" fn CGSSetWindowBackgroundBlurRadius(*anyopaque, usize, c_int) i32;
-    extern "c" fn CGSDefaultConnectionForThread() *anyopaque;
 
     // Darwin-only C APIs.
     const Darwin = struct {
@@ -2204,6 +2272,7 @@ pub const CAPI = struct {
         }
 
         export fn ghostty_inspector_metal_init(ptr: *Inspector, device: objc.c.id) bool {
+            if (comptime !@import("../build_config.zig").inspector) return false;
             return ptr.initMetal(.fromId(device));
         }
 
@@ -2212,6 +2281,7 @@ pub const CAPI = struct {
             command_buffer: objc.c.id,
             descriptor: objc.c.id,
         ) void {
+            if (comptime !@import("../build_config.zig").inspector) return;
             return ptr.renderMetal(
                 .fromId(command_buffer),
                 .fromId(descriptor),
@@ -2222,6 +2292,7 @@ pub const CAPI = struct {
         }
 
         export fn ghostty_inspector_metal_shutdown(ptr: *Inspector) void {
+            if (comptime !@import("../build_config.zig").inspector) return;
             if (ptr.backend) |v| {
                 v.deinit();
                 ptr.backend = null;

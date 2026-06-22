@@ -135,7 +135,7 @@ fn threadMain_(self: *Thread) !void {
     // Run
     log.debug("starting cf release thread", .{});
     defer log.debug("starting cf release thread shutdown", .{});
-    try self.loop.run(.until_done);
+    self.loop.run(.until_done) catch |err| { log.warn("cf release loop failed err={}", .{err}); return; };
 }
 
 /// Drain the mailbox, handling all the messages in our terminal implementation.

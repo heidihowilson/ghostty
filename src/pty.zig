@@ -95,7 +95,7 @@ const PosixPty = struct {
     const TIOCGWINSZ = if (builtin.os.tag == .macos) 1074295912 else c.TIOCGWINSZ;
     extern "c" fn setsid() std.c.pid_t;
     const c = switch (builtin.os.tag) {
-        .macos => @cImport({
+        .macos, .ios, .visionos => @cImport({
             @cInclude("sys/ioctl.h"); // ioctl and constants
             @cInclude("util.h"); // openpty()
         }),

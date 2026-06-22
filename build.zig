@@ -116,7 +116,7 @@ pub fn build(b: *std.Build) !void {
         );
     };
     libghostty_vt_shared.install(libvt_step);
-    libghostty_vt_shared.install(b.getInstallStep());
+    // [spike] pruned vt-shared link
 
     // Helpgen
     if (config.emit_helpgen) deps.help_strings.install();
@@ -136,13 +136,14 @@ pub fn build(b: *std.Build) !void {
         // As such, these build steps are lacking. For example, the Darwin
         // build only produces an xcframework.
 
-        // We shouldn't have this guard but we don't currently
-        // build on macOS this way ironically so we need to fix that.
+        // libghostty static install for Darwin:
+        // upstream only wires this for non-Darwin today, but we need the
+        // static archive for our own XCFramework assembly pipeline.
+        libghostty_shared.installHeader(); // Only need one header
         if (!config.target.result.os.tag.isDarwin()) {
-            libghostty_shared.installHeader(); // Only need one header
             libghostty_shared.install("libghostty.so");
-            libghostty_static.install("libghostty.a");
         }
+        libghostty_static.install("libghostty.a");
     }
 
     // macOS only artifacts. These will error if they're initialized for

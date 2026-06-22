@@ -31,6 +31,8 @@ font_backend: FontBackend = .freetype,
 x11: bool = false,
 wayland: bool = false,
 sentry: bool = true,
+custom_shaders: bool = true, // LIBGHOSTTY_SPM_TRIM_PATCH
+inspector: bool = true, // LIBGHOSTTY_SPM_INSPECTOR_DISABLE
 simd: bool = true,
 i18n: bool = true,
 wasm_shared: bool = true,
@@ -168,6 +170,18 @@ pub fn init(b: *std.Build, appVersion: []const u8) !Config {
             else => break :sentry false,
         }
     };
+
+    config.custom_shaders = b.option(
+        bool,
+        "custom-shaders",
+        "Build with custom shader (glslang/spirv-cross) support.",
+    ) orelse true;
+
+    config.inspector = b.option(
+        bool,
+        "inspector",
+        "Build with terminal inspector (dcimgui) support.",
+    ) orelse true;
 
     config.simd = b.option(
         bool,
@@ -478,6 +492,8 @@ pub fn addOptions(self: *const Config, step: *std.Build.Step.Options) !void {
     step.addOption(bool, "x11", self.x11);
     step.addOption(bool, "wayland", self.wayland);
     step.addOption(bool, "sentry", self.sentry);
+    step.addOption(bool, "custom_shaders", self.custom_shaders);
+    step.addOption(bool, "inspector", self.inspector);
     step.addOption(bool, "simd", self.simd);
     step.addOption(bool, "i18n", self.i18n);
     step.addOption(ApprtRuntime, "app_runtime", self.app_runtime);
@@ -580,7 +596,7 @@ pub fn osVersionMin(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
 
         // iOS 17 picked arbitrarily
         .ios => .{ .semver = .{
-            .major = 17,
+            .major = 15,
             .minor = 0,
             .patch = 0,
         } },

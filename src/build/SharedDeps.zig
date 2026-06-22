@@ -260,8 +260,8 @@ pub fn add(
         }
     }
 
-    // Glslang
-    if (b.lazyDependency("glslang", .{
+    // Glslang — only needed for custom shaders
+    if (self.config.custom_shaders) if (b.lazyDependency("glslang", .{
         .target = target,
         .optimize = optimize,
     })) |glslang_dep| {
@@ -279,10 +279,10 @@ pub fn add(
                 glslang_dep.artifact("glslang").getEmittedBin(),
             );
         }
-    }
+    };
 
-    // Spirv-cross
-    if (b.lazyDependency("spirv_cross", .{
+    // Spirv-cross — only needed for custom shaders
+    if (self.config.custom_shaders) if (b.lazyDependency("spirv_cross", .{
         .target = target,
         .optimize = optimize,
     })) |spirv_cross_dep| {
@@ -299,7 +299,7 @@ pub fn add(
                 spirv_cross_dep.artifact("spirv_cross").getEmittedBin(),
             );
         }
-    }
+    };
 
     // Sentry
     if (self.config.sentry) {
@@ -470,8 +470,8 @@ pub fn add(
         }
     }
 
-    // cimgui
-    if (b.lazyDependency("dcimgui", .{
+    // cimgui — only needed for inspector
+    if (self.config.inspector) if (b.lazyDependency("dcimgui", .{
         .target = target,
         .optimize = optimize,
         .freetype = true,
@@ -487,7 +487,7 @@ pub fn add(
             b.allocator,
             dep.artifact("dcimgui").getEmittedBin(),
         );
-    }
+    };
 
     // Fonts
     {
@@ -769,8 +769,13 @@ pub fn addSimd(
                 "src/simd/vt.cpp",
             },
             .flags = if (target.result.cpu.arch == .x86_64) &.{
+                "-D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1",
+                "-Wno-macro-redefined",
                 b.fmt("-DHWY_DISABLED_TARGETS={}", .{HWY_DISABLED_TARGETS}),
-            } else &.{},
+            } else &.{
+                "-D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1",
+                "-Wno-macro-redefined",
+            },
         });
     }
 }

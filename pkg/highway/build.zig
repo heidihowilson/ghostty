@@ -39,6 +39,8 @@ pub fn build(b: *std.Build) !void {
     var flags: std.ArrayList([]const u8) = .empty;
     defer flags.deinit(b.allocator);
     try flags.appendSlice(b.allocator, &.{
+        "-D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1",
+        "-Wno-macro-redefined",
         // Avoid changing binaries based on the current time and date.
         "-Wno-builtin-macro-redefined",
         "-D__DATE__=\"redacted\"",

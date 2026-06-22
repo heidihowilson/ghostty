@@ -17,7 +17,7 @@ pub inline fn home(buf: []u8) !?[]const u8 {
         .windows => try homeWindows(buf),
 
         // iOS doesn't have a user-writable home directory
-        .ios => null,
+        .ios, .visionos => null,
 
         else => @compileError("unimplemented"),
     };
@@ -127,7 +127,7 @@ pub fn expandHome(path: []const u8, buf: []u8) ExpandError![]const u8 {
         .windows => return path,
 
         // iOS doesn't have a user-writable home directory
-        .ios => return path,
+        .ios, .visionos => return path,
 
         else => @compileError("unimplemented"),
     };

@@ -5,6 +5,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("build_options");
+pub const custom_shaders = options.custom_shaders;
+pub const inspector = options.inspector;
 const assert = std.debug.assert;
 const apprt = @import("apprt.zig");
 const font = @import("font/main.zig");

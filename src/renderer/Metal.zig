@@ -55,6 +55,9 @@ blending: configpkg.Config.AlphaBlending,
 /// the "shared" storage mode, instead we have to use the "managed" mode.
 default_storage_mode: mtl.MTLResourceOptions.StorageMode,
 
+/// The default storage mode to use for MTLTexture resources.
+default_texture_storage_mode: mtl.MTLResourceOptions.StorageMode,
+
 /// The maximum 2D texture width and height supported by the device.
 max_texture_size: u32,
 
@@ -63,7 +66,7 @@ autorelease_pool: ?*objc.AutoreleasePool = null,
 
 pub fn init(alloc: Allocator, opts: rendererpkg.Options) !Metal {
     comptime switch (builtin.os.tag) {
-        .macos, .ios => {},
+        .macos, .ios, .visionos => {},
         else => @compileError("unsupported platform for Metal"),
     };
 
@@ -81,10 +84,24 @@ pub fn init(alloc: Allocator, opts: rendererpkg.Options) !Metal {
         .ios => .shared,
         else => if (device.getProperty(bool, "hasUnifiedMemory")) .shared else .managed,
     };
+    // LIBGHOSTTY_SPM_TEXTURE_STORAGE_PATCH
+    // MTLStorageModeShared is valid for textures on Apple GPUs, while Intel
+    // and AMD macOS GPUs require managed textures even when hasUnifiedMemory is
+    // true. Keep buffer storage unchanged, but choose texture storage from the
+    // Metal GPU family as Apple recommends for CPU-updated textures.
+    const default_texture_storage_mode: mtl.MTLResourceOptions.StorageMode = switch (comptime builtin.os.tag) {
+        .ios => .shared,
+        .macos => if (device.msgSend(
+            bool,
+            objc.sel("supportsFamily:"),
+            .{mtl.MTLGPUFamily.apple1},
+        )) .shared else .managed,
+        else => default_storage_mode,
+    };
     const max_texture_size = queryMaxTextureSize(device);
     log.debug(
-        "device properties default_storage_mode={} max_texture_size={}",
-        .{ default_storage_mode, max_texture_size },
+        "device properties default_storage_mode={} default_texture_storage_mode={} max_texture_size={}",
+        .{ default_storage_mode, default_texture_storage_mode, max_texture_size },
     );
 
     const ViewInfo = struct {
@@ -125,7 +142,7 @@ pub fn init(alloc: Allocator, opts: rendererpkg.Options) !Metal {
             info.view.setProperty("wantsLayer", true);
         },
 
-        .ios => {
+        .ios, .visionos => {
             const view_layer = objc.Object.fromId(info.view.getProperty(?*anyopaque, "layer"));
             view_layer.msgSend(void, objc.sel("addSublayer:"), .{layer.layer.value});
         },
@@ -151,6 +168,7 @@ pub fn init(alloc: Allocator, opts: rendererpkg.Options) !Metal {
         .queue = queue,
         .blending = opts.config.blending,
         .default_storage_mode = default_storage_mode,
+        .default_texture_storage_mode = default_texture_storage_mode,
         .max_texture_size = max_texture_size,
     };
 }
@@ -167,6 +185,12 @@ pub fn loopEnter(self: *Metal) void {
         @ptrCast(&displayCallback),
         @ptrCast(renderer),
     );
+
+    // iOS: sublayer bounds are already set before the callback is wired up,
+    // so no display message fires automatically. Kick the first frame.
+    if (comptime builtin.os.tag == .ios) {
+        self.layer.layer.msgSend(void, objc.sel("setNeedsDisplay"), .{});
+    }
 }
 
 fn displayCallback(renderer: *Renderer) align(8) void {
@@ -243,7 +267,7 @@ pub fn initTarget(self: *const Metal, width: usize, height: usize) !Target {
             .bgra8unorm_srgb
         else
             .bgra8unorm,
-        .storage_mode = self.default_storage_mode,
+        .storage_mode = self.default_texture_storage_mode,
         .width = width,
         .height = height,
     });
@@ -251,6 +275,12 @@ pub fn initTarget(self: *const Metal, width: usize, height: usize) !Target {
 
 /// Present the provided target.
 pub inline fn present(self: *Metal, target: Target, sync: bool) !void {
+    // iOS: always present synchronously — the render loop already runs on
+    // the main thread, so the async GCD hop is unnecessary overhead.
+    if (comptime builtin.os.tag == .ios) {
+        try self.layer.setSurface(target.surface);
+        return;
+    }
     if (sync) {
         self.layer.setSurfaceSync(target.surface);
     } else {
@@ -296,7 +326,7 @@ pub inline fn textureOptions(self: Metal) Texture.Options {
         .resource_options = .{
             // Indicate that the CPU writes to this resource but never reads it.
             .cpu_cache_mode = .write_combined,
-            .storage_mode = self.default_storage_mode,
+            .storage_mode = self.default_texture_storage_mode,
         },
         .usage = .{
             // textureOptions is currently only used for custom shaders,
@@ -355,7 +385,7 @@ pub inline fn imageTextureOptions(
         .resource_options = .{
             // Indicate that the CPU writes to this resource but never reads it.
             .cpu_cache_mode = .write_combined,
-            .storage_mode = self.default_storage_mode,
+            .storage_mode = self.default_texture_storage_mode,
         },
         .usage = .{
             // We only need to read from this texture from a shader.
@@ -382,7 +412,7 @@ pub fn initAtlasTexture(
             .resource_options = .{
                 // Indicate that the CPU writes to this resource but never reads it.
                 .cpu_cache_mode = .write_combined,
-                .storage_mode = self.default_storage_mode,
+                .storage_mode = self.default_texture_storage_mode,
             },
             .usage = .{
                 // We only need to read from this texture from a shader.
@@ -427,7 +457,7 @@ fn chooseDevice() error{NoMetalDevice}!objc.Object {
                     device.getProperty(bool, "isLowPower")) break;
             }
         },
-        .ios => {
+        .ios, .visionos => {
             chosen_device = objc.Object.fromId(mtl.MTLCreateSystemDefaultDevice());
         },
         else => @compileError("unsupported target for Metal"),

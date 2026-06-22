@@ -20,6 +20,10 @@ pub const IOSurface = opaque {
     };
 
     pub fn init(properties: Properties) Allocator.Error!*IOSurface {
+        // Ensure row stride is 64-byte aligned for Metal texture compatibility.
+        const aligned_stride: c_int = @intCast(
+            (properties.width * properties.bytes_per_element + 63) & ~@as(c_int, 63),
+        );
         var w = try foundation.Number.create(.int, &properties.width);
         defer w.release();
         var h = try foundation.Number.create(.int, &properties.height);
@@ -29,14 +33,18 @@ pub const IOSurface = opaque {
         var bpe = try foundation.Number.create(.int, &properties.bytes_per_element);
         defer bpe.release();
 
+        var stride_num = try foundation.Number.create(.int, &aligned_stride);
+        defer stride_num.release();
+
         var properties_dict = try foundation.Dictionary.create(
             &[_]?*const anyopaque{
                 c.kIOSurfaceWidth,
                 c.kIOSurfaceHeight,
                 c.kIOSurfacePixelFormat,
                 c.kIOSurfaceBytesPerElement,
+                c.kIOSurfaceBytesPerRow,
             },
-            &[_]?*const anyopaque{ w, h, pf, bpe },
+            &[_]?*const anyopaque{ w, h, pf, bpe, stride_num },
         );
         defer properties_dict.release();
 
@@ -84,14 +92,14 @@ pub const IOSurface = opaque {
     }
 
     pub inline fn lock(self: *IOSurface) void {
-        c.IOSurfaceLock(
+        _ = c.IOSurfaceLock(
             @ptrCast(self),
             0,
             null,
         );
     }
     pub inline fn unlock(self: *IOSurface) void {
-        c.IOSurfaceUnlock(
+        _ = c.IOSurfaceUnlock(
             @ptrCast(self),
             0,
             null,

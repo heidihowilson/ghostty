@@ -1,7 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
-const cimgui = @import("dcimgui");
+const _build_config = @import("../build_config.zig");
+const cimgui = if (_build_config.inspector) @import("dcimgui") else struct {};
 const OptionAsAlt = @import("config.zig").OptionAsAlt;
 
 pub const Mods = @import("key_mods.zig").Mods;
@@ -544,6 +545,7 @@ pub const Key = enum(c_int) {
 
     /// Returns the cimgui key constant for this key.
     pub fn imguiKey(self: Key) ?c_int {
+            if (comptime !_build_config.inspector) return null;
         return switch (self) {
             .key_a => cimgui.c.ImGuiKey_A,
             .key_b => cimgui.c.ImGuiKey_B,

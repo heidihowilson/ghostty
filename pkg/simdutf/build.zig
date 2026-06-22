@@ -30,6 +30,8 @@ pub fn build(b: *std.Build) !void {
     // Zig 0.13 bug: https://github.com/ziglang/zig/issues/20414
     // (See root Ghostty build.zig on why we do this)
     try flags.appendSlice(b.allocator, &.{
+        "-D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1",
+        "-Wno-macro-redefined",
         "-DSIMDUTF_IMPLEMENTATION_ICELAKE=0",
 
         // Fixes linker issues for release builds missing ubsanitizer symbols

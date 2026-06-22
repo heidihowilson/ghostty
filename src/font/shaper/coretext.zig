@@ -75,8 +75,8 @@ pub const Shaper = struct {
     /// Dedicated thread for releasing CoreFoundation objects. Some objects,
     /// such as those produced by CoreText, have excessively slow release
     /// callback logic.
-    cf_release_thread: *CFReleaseThread,
-    cf_release_thr: std.Thread,
+    cf_release_thread: ?*CFReleaseThread,
+    cf_release_thr: ?std.Thread,
 
     const CellBuf = std.ArrayListUnmanaged(font.shape.Cell);
     const CodepointList = std.ArrayListUnmanaged(Codepoint);
@@ -201,19 +201,21 @@ pub const Shaper = struct {
         };
         errdefer typesetter_attr_dict.release();
 
-        // Create the CF release thread.
-        var cf_release_thread = try alloc.create(CFReleaseThread);
-        errdefer alloc.destroy(cf_release_thread);
-        cf_release_thread.* = try .init(alloc);
-        errdefer cf_release_thread.deinit();
-
-        // Start the CF release thread.
-        var cf_release_thr = try std.Thread.spawn(
-            .{},
-            CFReleaseThread.threadMain,
-            .{cf_release_thread},
-        );
-        cf_release_thr.setName("cf_release") catch {};
+        // On iOS the kqueue-based event loop used by the release thread
+        // crashes due to Mach port sandbox restrictions. Skip it entirely
+        // and fall through to synchronous release in endFrame.
+        var cf_release_thread: ?*CFReleaseThread = null;
+        var cf_release_thr: ?std.Thread = null;
+        if (comptime builtin.os.tag != .ios) {
+            const thr_obj = try alloc.create(CFReleaseThread);
+            errdefer alloc.destroy(thr_obj);
+            thr_obj.* = try .init(alloc);
+            errdefer thr_obj.deinit();
+            const thr = try std.Thread.spawn(.{}, CFReleaseThread.threadMain, .{thr_obj});
+            thr.setName("cf_release") catch {};
+            cf_release_thread = thr_obj;
+            cf_release_thr = thr;
+        }
 
         return .{
             .alloc = alloc,
@@ -257,14 +259,14 @@ pub const Shaper = struct {
         }
         self.cf_release_pool.deinit(self.alloc);
 
-        // Stop the CF release thread
-        {
-            self.cf_release_thread.stop.notify() catch |err|
+        // Stop the CF release thread (nil on iOS)
+        if (self.cf_release_thread) |thr_obj| {
+            thr_obj.stop.notify() catch |err|
                 log.err("error notifying cf release thread to stop, may stall err={}", .{err});
-            self.cf_release_thr.join();
+            self.cf_release_thr.?.join();
+            thr_obj.deinit();
+            self.alloc.destroy(thr_obj);
         }
-        self.cf_release_thread.deinit();
-        self.alloc.destroy(self.cf_release_thread);
     }
 
     pub fn endFrame(self: *Shaper) void {
@@ -279,20 +281,21 @@ pub const Shaper = struct {
             return;
         };
 
-        // Send the items. If the send succeeds then we wake up the
-        // thread to process the items. If the send fails then do a manual
-        // cleanup.
-        if (self.cf_release_thread.mailbox.push(.{ .release = .{
-            .refs = items,
-            .alloc = self.alloc,
-        } }, .{ .forever = {} }) != 0) {
-            self.cf_release_thread.wakeup.notify() catch |err| {
-                log.warn(
-                    "error notifying cf release thread to wake up, may stall err={}",
-                    .{err},
-                );
-            };
-            return;
+        // Offload to the background release thread when available.
+        // On iOS cf_release_thread is nil, so we fall through to sync release.
+        if (self.cf_release_thread) |thr_obj| {
+            if (thr_obj.mailbox.push(.{ .release = .{
+                .refs = items,
+                .alloc = self.alloc,
+            } }, .{ .forever = {} }) != 0) {
+                thr_obj.wakeup.notify() catch |err| {
+                    log.warn(
+                        "error notifying cf release thread to wake up, may stall err={}",
+                        .{err},
+                    );
+                };
+                return;
+            }
         }
 
         for (items) |ref| macos.foundation.CFRelease(ref);
